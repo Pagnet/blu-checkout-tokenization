@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Integrador local — Checkout Blu</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; color: #0c0d14; }
+      .modes { display: flex; border: 1px solid #0025e0; border-radius: 8px; overflow: hidden; margin-bottom: 20px; }
+      .modes button { flex: 1; height: 44px; border: 0; background: #fff; color: #0025e0; font-size: 15px; font-weight: 600; cursor: pointer; }
+      .modes button.on { background: #0025e0; color: #fff; }
+      h2 { font-size: 15px; margin: 22px 0 4px; }
+      label { display: block; font-size: 12px; margin: 10px 0 3px; font-weight: 600; }
+      input, .field { width: 100%; box-sizing: border-box; border: 1px solid #d0d0d0; border-radius: 8px; height: 42px; padding: 0 10px; font-size: 15px; }
+      .field { padding: 0; }
+      .row { display: flex; gap: 10px; }
+      .row > div { flex: 1; }
+      .hint { font-size: 12px; color: #555; margin: 6px 0 0; }
+      .copy { margin-left: 8px; border: 1px solid #d0d0d0; background: #fff; border-radius: 6px; font-size: 12px; cursor: pointer; }
+      #pay { width: 100%; height: 46px; margin-top: 22px; border: 0; border-radius: 8px; background: #0025e0; color: #fff; font-size: 16px; cursor: pointer; }
+      #pay:disabled { opacity: .6; cursor: wait; }
+      #status { margin-top: 16px; font-weight: 600; }
+      #challenge { display: none; margin-top: 10px; height: 40px; border: 0; border-radius: 8px; background: #13bdbd; color: #fff; padding: 0 16px; font-size: 14px; cursor: pointer; }
+      pre { background: #f5f6fa; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; }
+      iframe[name=collect-frame] { display: none; }
+    </style>
+  </head>
+  <body>
+    <div class="modes">
+      <button id="mode-antifraud" class="on" type="button">Antifraude</button>
+      <button id="mode-3ds" type="button">3DS</button>
+    </div>
+
+    <h2>Comprador</h2>
+    <div class="row">
+      <div><label for="name">Nome</label><input id="name" value="Cliente Teste" /></div>
+      <div><label for="identity">CPF</label><input id="identity" value="10000000361" /></div>
+    </div>
+    <p class="hint" id="identity-hint"></p>
+    <div class="row">
+      <div><label for="email">E-mail</label><input id="email" value="cliente.teste@example.com" /></div>
+      <div><label for="phone">Celular</label><input id="phone" value="11999999999" /></div>
+    </div>
+
+    <h2>Endereço de cobrança</h2>
+    <div class="row">
+      <div><label for="street">Rua</label><input id="street" value="Avenida Paulista" /></div>
+      <div style="flex: .4"><label for="number">Número</label><input id="number" value="1000" /></div>
+    </div>
+    <div class="row">
+      <div><label for="district">Bairro</label><input id="district" value="Bela Vista" /></div>
+      <div><label for="zip">CEP</label><input id="zip" value="01310100" /></div>
+    </div>
+    <div class="row">
+      <div><label for="city">Cidade</label><input id="city" value="Sao Paulo" /></div>
+      <div style="flex: .3"><label for="state">UF</label><input id="state" value="SP" /></div>
+    </div>
+
+    <h2>Pagamento</h2>
+    <div class="row">
+      <div><label for="amount">Valor (R$)</label><input id="amount" value="10,00" inputmode="decimal" /></div>
+    </div>
+    <p class="hint" id="card-hint"></p>
+    <label>Número do cartão</label><div id="card-number" class="field"></div>
+    <div class="row">
+      <div><label>Validade</label><div id="card-expiration-date" class="field"></div></div>
+      <div><label>CVV</label><div id="card-cvv" class="field"></div></div>
+    </div>
+    <label>Nome do portador</label><div id="card-holder-name" class="field"></div>
+
+    <button id="pay" type="button">Pagar</button>
+    <button id="challenge" type="button">Abrir desafio do banco</button>
+    <div id="status"></div>
+    <pre id="out" hidden></pre>
+    <iframe name="collect-frame" title="coleta 3DS"></iframe>
+
+    <script type="module">
+      import { BluTokenization } from '/sdk/index.js'
+
+      // Cartões que geram uma cobrança válida em cada modo (Malga sandbox).
+      const MODES = {
+        antifraud: {
+          card: '4000000000000010', holder: 'TESTE CHECKOUT', expiration: '12/2030', cvv: '120',
+          identityHint: 'CPF com final 1 aprova. Troque o final para testar outro resultado (0 e 9 ficam pendentes; 2, 3 e 5 não passam).',
+        },
+        '3ds': {
+          card: '4456530000001005', holder: 'TESTE CHECKOUT', expiration: '01/2029', cvv: '120',
+          identityHint: 'No 3DS o CPF não entra na cobrança. Para um desafio use o cartão 4456530000001096.',
+        },
+      }
+
+      const $ = (id) => document.getElementById(id)
+      const value = (id) => $(id).value.trim()
+      const digits = (id) => value(id).replace(/\D/g, '')
+      // O campo é em reais ("10,00" ou "10.5"); a API recebe inteiro em centavos.
+      const amountInCents = () => {
+        const text = value('amount')
+        const normalized = text.includes(',') ? text.replace(/\./g, '').replace(',', '.') : text
+
+        return Math.round(Number(normalized) * 100)
+      }
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      let mode = 'antifraud'
+
+      function renderMode() {
+        const current = MODES[mode]
+        $('mode-antifraud').classList.toggle('on', mode === 'antifraud')
+        $('mode-3ds').classList.toggle('on', mode === '3ds')
+        $('identity-hint').textContent = current.identityHint
+        $('card-hint').innerHTML =
+          `Cartão <b>${current.card}</b> <button class="copy" type="button" id="copy-card">copiar</button> · ` +
+          `validade ${current.expiration} · CVV ${current.cvv} · portador ${current.holder}`
+        $('copy-card').addEventListener('click', () => navigator.clipboard?.writeText(current.card))
+      }
+      $('mode-antifraud').addEventListener('click', () => { mode = 'antifraud'; renderMode() })
+      $('mode-3ds').addEventListener('click', () => { mode = '3ds'; renderMode() })
+      renderMode()
+
+      const config = await (await fetch('/config')).json()
+      const tokenization = new BluTokenization({
+        apiKey: config.apiKey,
+        clientId: config.clientId,
+        options: {
+          sandbox: true,
+          config: {
+            fields: {
+              cardNumber: { container: 'card-number', placeholder: '0000 0000 0000 0000' },
+              cardHolderName: { container: 'card-holder-name', placeholder: 'NOME NO CARTÃO' },
+              cardExpirationDate: { container: 'card-expiration-date', placeholder: 'MM/AAAA' },
+              cardCvv: { container: 'card-cvv', placeholder: '000' },
+            },
+          },
+        },
+      })
+
+      const billingAddress = () => ({
+        street: value('street'), number: value('number'), district: value('district'),
+        zip_code: digits('zip'), city: value('city'), state: value('state'), country: 'BR',
+      })
+
+      const antifraudCharge = (tokenId) => ({
+        amount: amountInCents(),
+        payment_method: { payment_type: 'credit', installments: 1 },
+        payment_source: { source_type: 'token', token_id: tokenId },
+        fraud_analysis: {
+          customer: {
+            name: value('name'), identity: digits('identity'), identity_type: 'CPF',
+            email: value('email'), phone: digits('phone'), billing_address: billingAddress(),
+            browser: { browser_fingerprint: crypto.randomUUID(), ip_address: '177.10.10.10' },
+          },
+          cart: { items: [{ name: 'Produto de teste', quantity: 1, sku: 'SKU-INTEGRADOR', unit_price: amountInCents(), risk: 'Low' }] },
+        },
+      })
+
+      const threeDSecureCharge = (tokenId, sessionId) => {
+        const { street, number, zip_code, city, state, country } = billingAddress()
+
+        return {
+          amount: amountInCents(),
+          payment_method: { payment_type: 'credit', installments: 1 },
+          payment_source: { source_type: 'token', token_id: tokenId },
+          three_d_secure: {
+            session_id: sessionId,
+            redirect_url: `${location.origin}/retorno`,
+            requestor_url: location.origin,
+            browser: {
+              ip: '177.10.10.10',
+              user_agent: navigator.userAgent,
+              accept_header: 'text/html,application/xhtml+xml',
+              language: navigator.language,
+              color_depth: screen.colorDepth,
+              screen_height: screen.height,
+              screen_width: screen.width,
+              time_zone_offset: String(new Date().getTimezoneOffset()),
+              java_enabled: false,
+              java_script_enabled: true,
+            },
+            card_holder: { email: value('email'), mobile_phone: `55${digits('phone')}` },
+            billing_address: { street, number, zip_code, city, state, country },
+          },
+        }
+      }
+
+      const post = async (path, body) => {
+        const response = await fetch(path, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        })
+        return { ok: response.ok, status: response.status, body: await response.json().catch(() => ({})) }
+      }
+
+      const show = (payload) => { $('out').hidden = false; $('out').textContent = JSON.stringify(payload, null, 2) }
+      const say = (text) => { $('status').textContent = text }
+
+      // Coleta de dados do dispositivo: o JWT da sessão vai por POST à collect_url, num iframe oculto;
+      // a página da Cardinal coleta por conta própria e avisa por postMessage quando termina.
+      async function collectDevice({ collect_url: collectUrl, access_token: jwt }) {
+        const done = new Promise((resolve) => {
+          const listener = (event) => {
+            if (!String(event.origin).includes('cardinaltrusted.com')) return
+            window.removeEventListener('message', listener)
+            resolve()
+          }
+          window.addEventListener('message', listener)
+          setTimeout(resolve, 10000)
+        })
+
+        const form = document.createElement('form')
+        form.method = 'POST'
+        form.action = collectUrl
+        form.target = 'collect-frame'
+        form.innerHTML = '<input type="hidden" name="JWT" />'
+        form.firstChild.value = jwt
+        document.body.appendChild(form)
+        form.submit()
+        form.remove()
+
+        await done
+      }
+
+      // Desafio do banco: POST do JWT na challenge_url, numa nova aba, como o site do lojista faria.
+      function openChallenge({ challenge_url: url, challenge_token: token }) {
+        const form = document.createElement('form')
+        form.method = 'POST'
+        form.action = url
+        form.target = '_blank'
+        form.innerHTML = '<input type="hidden" name="JWT" />'
+        form.firstChild.value = token
+        document.body.appendChild(form)
+        form.submit()
+        form.remove()
+      }
+
+      async function follow(chargeId) {
+        let challengeOpened = false
+
+        for (let attempt = 0; attempt < 120; attempt += 1) {
+          const charge = await (await fetch(`/api/charge/${chargeId}`)).json()
+          const threeDSecure = charge.three_d_secure
+          say(`Cobrança ${chargeId.slice(0, 8)} → ${charge.status}${threeDSecure?.status ? ` (3DS: ${threeDSecure.status})` : ''}`)
+          show(charge)
+
+          if (charge.status !== 'pending') return
+
+          if (threeDSecure?.challenge_url && threeDSecure?.challenge_token) {
+            $('challenge').style.display = 'inline-block'
+            $('challenge').onclick = () => openChallenge(threeDSecure)
+
+            if (!challengeOpened) {
+              challengeOpened = true
+              openChallenge(threeDSecure)
+            }
+          } else {
+            $('challenge').style.display = 'none'
+          }
+
+          await pause(5000)
+        }
+      }
+
+      $('pay').addEventListener('click', async () => {
+        $('pay').disabled = true
+        $('challenge').style.display = 'none'
+        say('Tokenizando…')
+
+        try {
+          const { tokenId, error } = await tokenization.tokenize()
+
+          if (error) return say(`Erro (${error.type}): ${error.message}`)
+
+          let charge
+
+          if (mode === '3ds') {
+            say('Abrindo a sessão 3DS…')
+            const session = await post('/api/3ds/session', { session: { card_token: tokenId } })
+            show(session.body)
+            if (!session.ok) return say(`Falha na sessão 3DS (${session.status})`)
+
+            say('Coletando dados do dispositivo…')
+            await collectDevice(session.body)
+
+            say('Criando cobrança com 3DS…')
+            charge = await post('/api/charge', { charge: threeDSecureCharge(tokenId, session.body.session_id) })
+          } else {
+            say('Criando cobrança…')
+            charge = await post('/api/charge', { charge: antifraudCharge(tokenId) })
+          }
+
+          show(charge.body)
+          if (!charge.ok) return say(`Falha ${charge.status}`)
+
+          await follow(charge.body.id)
+        } finally {
+          $('pay').disabled = false
+        }
+      })
+    </script>
+  </body>
+</html>
