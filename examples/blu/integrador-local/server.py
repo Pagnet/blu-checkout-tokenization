@@ -4,8 +4,9 @@
 Serve a página, o SDK (dist/ do repositório) e repassa a cobrança à API de checkout da Blu
 (Pagnet), com o token de acesso só no servidor. Configuração por variáveis de ambiente:
 
-  PAGNET_URL      padrão http://localhost:3000
-  CLIENT_UUID     client do Pagnet que identifica o lojista
+  API_MODE        pagnet (padrão) ou borda
+  PAGNET_URL      pagnet: padrão http://localhost:3000; borda: https://api-hlg.blu.com.br
+  CLIENT_UUID     pagnet: client do Pagnet que identifica o lojista (na borda o client sai do token)
   ACCESS_TOKEN    token de acesso de um usuário com a role `user` nesse client
   MALGA_API_KEY   chave de API do merchant (tokenização, vai ao navegador)
   MALGA_CLIENT_ID client id do merchant (tokenização, vai ao navegador)
@@ -20,11 +21,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SDK = os.path.join(HERE, '..', '..', '..', 'dist', 'index.js')
+API_MODE = os.environ.get('API_MODE', 'pagnet')
 PAGNET_URL = os.environ.get('PAGNET_URL', 'http://localhost:3000').rstrip('/')
-CLIENT_UUID = os.environ['CLIENT_UUID']
+CLIENT_UUID = os.environ.get('CLIENT_UUID', '')
 ACCESS_TOKEN = os.environ['ACCESS_TOKEN']
-CHARGE_URL = f'{PAGNET_URL}/api/checkout/charge'
-SESSION_URL = f'{PAGNET_URL}/api/checkout/three_d_secure/sessions'
+
+if API_MODE == 'borda':
+    CREATE_URL = f'{PAGNET_URL}/b2b/checkout'
+    SESSION_URL = f'{PAGNET_URL}/b2b/checkout/3ds/sessions'
+    FIND_URL = f'{PAGNET_URL}/b2b/checkout'
+else:
+    CREATE_URL = f'{PAGNET_URL}/api/checkout/charge/{CLIENT_UUID}'
+    SESSION_URL = f'{PAGNET_URL}/api/checkout/three_d_secure/sessions/{CLIENT_UUID}'
+    FIND_URL = f'{PAGNET_URL}/api/checkout/charge'
 
 
 def checkout_headers():
@@ -73,21 +82,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith('/api/charge/'):
             charge_id = path.rsplit('/', 1)[1]
-            query = urllib.parse.urlencode({'client_uuid': CLIENT_UUID})
-            status, body = call_checkout(f'{CHARGE_URL}/{charge_id}?{query}')
+            query = '' if API_MODE == 'borda' else '?' + urllib.parse.urlencode({'client_uuid': CLIENT_UUID})
+            status, body = call_checkout(f'{FIND_URL}/{charge_id}{query}')
             return self.send(status, body)
 
         self.send(404, b'{"error":"not_found"}')
 
     def do_POST(self):
-        routes = {'/api/charge': CHARGE_URL, '/api/3ds/session': SESSION_URL}
+        routes = {'/api/charge': CREATE_URL, '/api/3ds/session': SESSION_URL}
         url = routes.get(urllib.parse.urlparse(self.path).path)
 
         if url is None:
             return self.send(404, b'{"error":"not_found"}')
 
         length = int(self.headers.get('Content-Length', 0))
-        status, body = call_checkout(f'{url}/{CLIENT_UUID}', self.rfile.read(length))
+        status, body = call_checkout(url, self.rfile.read(length))
         self.send(status, body)
 
     def log_message(self, fmt, *args):
@@ -96,5 +105,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5300))
-    print(f'Integrador local em http://localhost:{port} (checkout: {CHARGE_URL}/{CLIENT_UUID})')
+    print(f'Integrador local em http://localhost:{port} (modo {API_MODE}, checkout: {CREATE_URL})')
     ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()

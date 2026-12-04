@@ -28,6 +28,17 @@ PAGNET_URL=<url do Pagnet; padrão http://localhost:3000> \
 python3 examples/blu/integrador-local/server.py
 ```
 
+Para apontar para a borda de homologação (sem `CLIENT_UUID`, o client é inferido do token):
+
+```sh
+API_MODE=borda PAGNET_URL=https://api-hlg.blu.com.br \
+ACCESS_TOKEN=<token> MALGA_API_KEY=<chave> MALGA_CLIENT_ID=<client id> \
+python3 examples/blu/integrador-local/server.py
+```
+
+No modo `borda` as rotas são `POST /b2b/checkout`, `GET /b2b/checkout/{id}` e
+`POST /b2b/checkout/3ds/sessions`.
+
 Abra http://localhost:5300. A página mostra o cartão a digitar nos campos seguros (a Malga não
 permite preenchê-los por script) e consulta a cobrança a cada 5 segundos até sair de `pending`.
 
