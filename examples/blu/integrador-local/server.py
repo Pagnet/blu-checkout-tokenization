@@ -41,6 +41,7 @@ def checkout_headers():
         'Authorization': f'Bearer {ACCESS_TOKEN}',
         'Accept': 'application/json; version=1',
         'Content-Type': 'application/json',
+        'User-Agent': 'integrador-local/1.0',
     }
 
 
