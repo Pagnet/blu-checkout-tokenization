@@ -1,6 +1,6 @@
 {
   "name": "@useblu/checkout-tokenization",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "packageManager": "pnpm@9.0.5",
   "description": "SDK de tokenizacao de cartoes da Blu para checkout ecommerce (fork de @malga/tokenization). Dados sensiveis transitam apenas entre iframes seguros e a Malga; o lojista recebe apenas o tokenId.",
   "repository": "git@github.com:Pagnet/blu-checkout-tokenization.git",
